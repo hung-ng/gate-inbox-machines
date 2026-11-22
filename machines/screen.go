@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/usestring/gate-inbox/extension"
 	"github.com/usestring/gate-inbox/extension/textfmt"
 )
@@ -119,6 +120,7 @@ func (v *machinesView) Render(width, height int) []extension.Line {
 	v.cursor = min(v.cursor, max(len(rows)-1, 0))
 	var lines []extension.Line
 	cursorLine := 0
+	selectedRows := 1
 	machines := v.e.machines().all()
 	nameWidth := 4
 	for _, h := range machines {
@@ -128,16 +130,28 @@ func (v *machinesView) Render(width, height int) []extension.Line {
 		lines = append(lines, wrapLines([]extension.Line{{{Text: "No machines yet. Press a and enter an SSH alias, hostname, or user@host."}}}, width)...)
 	}
 	for i, h := range machines {
-		status, tone := v.e.machineStatus(h)
-		if i == v.cursor {
+		status, tone, pollError := v.e.machineStatus(h)
+		selected := i == v.cursor
+		if selected {
 			cursorLine = len(lines)
 		}
 		lines = append(lines, extension.Line{
-			{Text: marker(i == v.cursor), Tone: extension.ToneAccent},
+			{Text: marker(selected), Tone: extension.ToneAccent},
 			{Text: pad(h.Name, nameWidth) + "  ", Bold: true},
 			{Text: status, Tone: tone},
 			{Text: "  " + h.Destination},
 		})
+		if selected && pollError != "" && height != 1 {
+			detail := strings.TrimSpace(lastLine(strings.TrimSpace(ansi.Strip(pollError))))
+			if prefix, message, ok := strings.Cut(detail, ": "); ok && strings.HasPrefix(prefix, "exit status ") {
+				detail = message
+			}
+			if excess := ansi.StringWidth(detail) - (width - 2); width > 2 && excess > 0 {
+				detail = ansi.TruncateLeft(detail, excess+1, "…")
+			}
+			lines = append(lines, extension.Line{{Text: "  " + detail, Tone: tone}})
+			selectedRows = 2
+		}
 	}
 	lines = append(lines, extension.Line{}, extension.Line{{Text: "Suggestions", Bold: true}})
 	switch {
@@ -168,9 +182,10 @@ func (v *machinesView) Render(width, height int) []extension.Line {
 	}
 	tail = wrapLines(tail, width)
 	lines = append(lines, tail...)
-	// Keep the cursor's line on screen when the list runs past the card.
-	if height > 0 && len(lines) > height && cursorLine >= height-len(tail) {
-		skip := min(cursorLine-(height-len(tail))+1, len(lines)-height)
+	// Keep the selected row and its error on screen when the list scrolls.
+	if height > 0 && len(lines) > height {
+		listRoom := max(selectedRows, height-len(tail))
+		skip := min(max(0, cursorLine+selectedRows-listRoom), len(lines)-height)
 		lines = lines[skip:]
 	}
 	return lines
@@ -210,17 +225,17 @@ func pad(s string, width int) string {
 	return s + strings.Repeat(" ", width-len(s))
 }
 
-// machineStatus is a machine's state in a few words, from the last pass.
-func (e *Extension) machineStatus(h host) (string, extension.Tone) {
+// machineStatus returns the status label and any error from the last poll.
+func (e *Extension) machineStatus(h host) (string, extension.Tone, string) {
 	if h.Paused {
-		return "paused", extension.ToneMuted
+		return "paused", extension.ToneMuted, ""
 	}
 	st, ok := e.status.get(h.Name)
 	if !ok {
-		return "not polled yet", extension.ToneMuted
+		return "not polled yet", extension.ToneMuted, ""
 	}
 	if st.Err != "" {
-		return "offline since " + st.Since.Format("15:04"), extension.ToneBad
+		return "offline since " + st.Since.Format("15:04"), extension.ToneBad, st.Err
 	}
 	parts := []string{"online"}
 	tone := extension.ToneGood
@@ -235,7 +250,7 @@ func (e *Extension) machineStatus(h host) (string, extension.Tone) {
 		parts = append(parts, "version differs")
 		tone = extension.ToneWarn
 	}
-	return strings.Join(parts, " · "), tone
+	return strings.Join(parts, " · "), tone, ""
 }
 
 func plural(n int, word string) string {

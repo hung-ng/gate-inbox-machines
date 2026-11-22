@@ -650,6 +650,34 @@ func TestMachinesScreen(t *testing.T) {
 	v.Closed(extension.CloseReplaced)
 }
 
+func TestMachinesScreenShowsSelectedPollError(t *testing.T) {
+	e := newManaged(t, healthyFar(), box, mini)
+	v := &machinesView{e: e}
+	const detail = "ssh: connect to host mini port 22: Operation timed out"
+	e.status.set(map[string]machineState{
+		"box":  {BoardRunning: true},
+		"mini": {Err: "exit status 255: " + detail, Since: time.Date(2026, 1, 1, 14, 32, 0, 0, time.UTC)},
+	})
+	if body := text(v.Render(120, 40)); strings.Contains(body, detail) {
+		t.Fatal(body)
+	}
+
+	v.Key(extension.ViewKey{Key: "down"})
+	if body := text(v.Render(120, 40)); !strings.Contains(body, "› mini  offline since 14:32  mini\n  "+detail+"\n") {
+		t.Fatal(body)
+	}
+	lines := v.Render(36, 2)
+	if visible := text(lines[:min(len(lines), 2)]); !strings.HasPrefix(visible, "› mini  offline since 14:32") ||
+		!strings.HasSuffix(visible, "Operation timed out\n") || lines[1].Width() > 36 {
+		t.Fatal(visible)
+	}
+
+	e.status.set(map[string]machineState{"mini": {BoardRunning: true}})
+	if body := text(v.Render(120, 40)); !strings.Contains(body, "› mini  online") || strings.Contains(body, detail) {
+		t.Fatal(body)
+	}
+}
+
 func TestMachinesScreenStartsOnRenderAndCancelsLoadOnClose(t *testing.T) {
 	e := newManaged(t, healthyFar(), mini)
 	u := &screenUI{}
@@ -1000,11 +1028,11 @@ func TestMachineStatusOnlyFlagsVersionMismatch(t *testing.T) {
 	e := newManaged(t, healthyFar())
 	e.status.set(map[string]machineState{"box": {BoardRunning: true}})
 	h := host{Name: "box", About: &about{Version: Version}}
-	if status, _ := e.machineStatus(h); status != "online · 0 sessions" {
+	if status, _, _ := e.machineStatus(h); status != "online · 0 sessions" {
 		t.Fatal(status)
 	}
 	h.About.Version = "0.0.1"
-	if status, tone := e.machineStatus(h); !strings.Contains(status, "version differs") || tone != extension.ToneWarn {
+	if status, tone, _ := e.machineStatus(h); !strings.Contains(status, "version differs") || tone != extension.ToneWarn {
 		t.Fatal(status, tone)
 	}
 }
